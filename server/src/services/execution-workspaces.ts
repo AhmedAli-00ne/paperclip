@@ -122,6 +122,7 @@ import { createIssueGitRemoteAuthProvider } from "./git-credentials.js";
 import { readProjectWorkspaceRuntimeConfig } from "./project-workspace-runtime-config.js";
 import { workspaceGitOperationScheduler } from "./workspace-git-operation-scheduler.js";
 import { isRuntimeOwnedGitBranch } from "./execution-workspace-branch-ownership.js";
+import { LockdownRefusedError } from "./heartbeat/enforced-lockdown.js";
 import {
   listCurrentRuntimeServicesForExecutionWorkspaces,
   listCurrentRuntimeServicesForProjectWorkspaces,
@@ -5126,6 +5127,7 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
             rebuildDiagnostic = workspaceReopenDiagnostic("workspace_rebuild", undefined);
           }
         } catch (error) {
+          if (error instanceof LockdownRefusedError) throw error;
           rebuildError = error instanceof Error ? error.message : String(error);
           rebuildDiagnostic = workspaceReopenDiagnostic("workspace_rebuild", error);
         }
@@ -5253,6 +5255,7 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
         return { ok: true, reopened: true, workspace: toExecutionWorkspace(activeRow), generation: nextGeneration,
           ...(reopenWarning ? { warning: reopenWarning } : {}) };
       }).catch((error): ReopenClosedIsolatedExecutionWorkspaceResult => {
+        if (error instanceof LockdownRefusedError) throw error;
         logger.warn({ error, executionWorkspaceId: snapshot.id }, "Execution workspace reopen failed");
         return rebuildFailed("transaction", error);
       });

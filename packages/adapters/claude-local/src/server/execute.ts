@@ -1440,7 +1440,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         "stdout",
         `[paperclip] Claude resume session "${sessionId}" ${reason}; retrying with a fresh session.\n`,
       );
-      if (sessionErrorKind === "poisoned" && !executionTargetIsRemote) {
+      if (sessionErrorKind === "poisoned" && !executionTargetIsRemote && process.env.PAPERCLIP_LOCKDOWN === "off") {
         const claudeConfigDir = resolveSharedClaudeConfigDir(effectiveEnv);
         // Mirrors Claude Code's project-dir encoding: non-alphanumeric chars become "-"; existing hyphens pass through.
         const encodedCwd = effectiveExecutionCwd.replace(/[^a-zA-Z0-9-]/g, "-");

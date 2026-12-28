@@ -1225,6 +1225,12 @@ async function assertNoSymlinksInLocalTree(currentPath: string): Promise<void> {
   }
 }
 
+function lockedSkillSource() {
+  return forbidden("Skills are not imported or scanned from work folders while the server lockdown is on", {
+    code: "skill_workspace_boundary_denied",
+  });
+}
+
 async function validateProjectSkillImportPath(
   skillDir: string,
   workspaceRoot: string,
@@ -3044,7 +3050,12 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
       });
     }
     await assertLocalImportOutsideSkillPackageCache(sourceRealPath, resolveManagedSkillsRoot(companyId));
-    const projectRows = await projects.list(companyId);
+    const locked = process.env.PAPERCLIP_LOCKDOWN !== "off";
+    // Fork patch: under the server lockdown, skills come from the managed skills folder only.
+    // The path is checked both as written and after links are followed.
+    const managedRoot = resolveManagedSkillsRoot(companyId);
+    if (locked && !pathIsContained(managedRoot, path.resolve(source))) throw lockedSkillSource();
+    const projectRows = locked ? [] : await projects.list(companyId);
     const configuredRoots = [
       resolveManagedSkillsRoot(companyId),
       ...projectRows.flatMap((project) => project.workspaces.map((workspace) => workspace.cwd)),
@@ -5284,6 +5295,7 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
     companyId: string,
     input: CompanySkillProjectScanRequest = {},
   ): Promise<CompanySkillProjectScanResult> {
+    if (process.env.PAPERCLIP_LOCKDOWN !== "off") throw lockedSkillSource();
     await ensureSkillInventoryCurrent(companyId);
     const mode = input.mode ?? "import";
     const selectiveImport = mode === "import" && input.selection !== undefined;

@@ -25,6 +25,9 @@ function collectWorkspaceStrategyCommandPaths(raw: unknown, prefix: string): str
   if (hasOwn(raw, "teardownCommand")) {
     paths.push(prefixPath(prefix, "teardownCommand"));
   }
+  if (hasOwn(raw, "worktreeParentDir")) {
+    paths.push(prefixPath(prefix, "worktreeParentDir"));
+  }
   return paths;
 }
 
@@ -99,6 +102,11 @@ export function collectProjectExecutionWorkspaceCommandPaths(policy: unknown): s
   ];
 }
 
+// Where a workspace lives is for a board user to decide.
+function collectWorkspaceLocationPaths(raw: Record<string, unknown>, keys: readonly string[], prefix: string): string[] {
+  return keys.filter((key) => raw[key] !== undefined && raw[key] !== null).map((key) => prefixPath(prefix, key));
+}
+
 export function collectProjectWorkspaceCommandPaths(
   workspacePatch: unknown,
   prefix = "",
@@ -107,6 +115,7 @@ export function collectProjectWorkspaceCommandPaths(
   const paths = hasOwn(workspacePatch, "cleanupCommand")
     ? [prefixPath(prefix, "cleanupCommand")]
     : [];
+  paths.push(...collectWorkspaceLocationPaths(workspacePatch, ["cwd", "repoUrl"], prefix));
   if (isRecord(workspacePatch.runtimeConfig)) {
     paths.push(
       ...collectWorkspaceRuntimeCommandPaths(
@@ -116,6 +125,17 @@ export function collectProjectWorkspaceCommandPaths(
     );
   }
   return paths;
+}
+
+// The model and effort settings; anything else on a task is for a board user.
+const TASK_ADAPTER_SETTINGS = new Set(["model", "effort", "modelReasoningEffort", "reasoningEffort", "variant"]);
+
+function collectTaskAdapterConfigPaths(adapterConfig: Record<string, unknown>, prefix: string): string[] {
+  const strategyPaths = collectWorkspaceStrategyCommandPaths(adapterConfig.workspaceStrategy, `${prefix}.workspaceStrategy`);
+  const otherPaths = Object.keys(adapterConfig)
+    .filter((key) => !TASK_ADAPTER_SETTINGS.has(key) && !(key === "workspaceStrategy" && strategyPaths.length > 0))
+    .map((key) => `${prefix}.${key}`);
+  return [...strategyPaths, ...otherPaths];
 }
 
 export function collectIssueWorkspaceCommandPaths(input: {
@@ -140,12 +160,7 @@ export function collectIssueWorkspaceCommandPaths(input: {
   if (isRecord(input.assigneeAdapterOverrides)) {
     const adapterConfig = input.assigneeAdapterOverrides.adapterConfig;
     if (isRecord(adapterConfig)) {
-      paths.push(
-        ...collectWorkspaceStrategyCommandPaths(
-          adapterConfig.workspaceStrategy,
-          "assigneeAdapterOverrides.adapterConfig.workspaceStrategy",
-        ),
-      );
+      paths.push(...collectTaskAdapterConfigPaths(adapterConfig, "assigneeAdapterOverrides.adapterConfig"));
     }
   }
   return paths;
@@ -154,8 +169,11 @@ export function collectIssueWorkspaceCommandPaths(input: {
 export function collectExecutionWorkspaceCommandPaths(input: {
   config?: unknown;
   metadata?: unknown;
+  cwd?: unknown;
+  providerRef?: unknown;
+  repoUrl?: unknown;
 }): string[] {
-  const paths: string[] = [];
+  const paths = collectWorkspaceLocationPaths(input, ["cwd", "providerRef", "repoUrl"], "");
   if (input.config !== undefined) {
     paths.push(...collectExecutionWorkspaceConfigCommandPaths(input.config, "config"));
   }

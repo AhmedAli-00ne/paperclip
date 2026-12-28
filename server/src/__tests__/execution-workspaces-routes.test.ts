@@ -247,6 +247,37 @@ describe("execution workspace routes", () => {
     expect(mockLogActivity).not.toHaveBeenCalled();
   });
 
+  it.each(["cwd", "providerRef", "repoUrl"])("rejects an agent actor that sets %s", async key => {
+    mockExecutionWorkspaceService.getById.mockResolvedValue({ id: "workspace-1", companyId: "company-1", metadata: null });
+
+    const res = await request(createApp({
+      type: "agent",
+      agentId: "agent-1",
+      companyId: "company-1",
+      source: "agent_jwt",
+      runId: "run-1",
+    }))
+      .patch("/api/execution-workspaces/workspace-1")
+      .send({ [key]: "/home/server" });
+
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe(`Agent keys cannot modify host-executed workspace commands (${key}).`);
+    expect(mockExecutionWorkspaceService.update).not.toHaveBeenCalled();
+  });
+
+  it.each(["cwd", "providerRef", "repoUrl"])("lets a board user set %s", async key => {
+    const workspace = { id: "workspace-1", companyId: "company-1", name: "Alpha", status: "active", metadata: null };
+    mockExecutionWorkspaceService.getById.mockResolvedValue(workspace);
+    mockExecutionWorkspaceService.update.mockResolvedValue(workspace);
+
+    const res = await request(createApp())
+      .patch("/api/execution-workspaces/workspace-1")
+      .send({ [key]: "/work/c1/shop" });
+
+    expect(res.status).toBe(200);
+    expect(mockExecutionWorkspaceService.update).toHaveBeenCalledWith("workspace-1", { [key]: "/work/c1/shop" });
+  });
+
   it("logs branch reconciliation activity after the service operation succeeds", async () => {
     mockExecutionWorkspaceService.getById.mockResolvedValue({
       id: "workspace-1",

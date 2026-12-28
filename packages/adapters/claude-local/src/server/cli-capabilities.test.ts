@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -38,5 +38,30 @@ describe.skipIf(process.platform === "win32")("Claude CLI capability probe budge
     const input = { ...slowClaude(), timeoutSec: 1 };
     await expect(readClaudeCommandVersion(input)).resolves.toBeNull();
     await expect(claudeCommandSupportsEffortFlag(input)).resolves.toBeNull();
+  }, 30_000);
+});
+
+function reportingClaude() {
+  const cwd = mkdtempSync(path.join(os.tmpdir(), "paperclip-reporting-claude-"));
+  directories.push(cwd);
+  const command = path.join(cwd, "claude");
+  const seen = path.join(cwd, "seen");
+  writeFileSync(command, `#!${process.execPath}\nrequire("node:fs").appendFileSync(${JSON.stringify(seen)}, process.cwd() + "\\n");
+console.log(process.argv.includes("--version") ? "2.1.284 (test CLI)" : "Usage: claude --effort <level>");\n`);
+  chmodSync(command, 0o755);
+  const folders = () => readFileSync(seen, "utf8").trim().split("\n");
+  return { input: { runId: "capability-probe", command, target: null, cwd, env: {}, timeoutSec: 0, graceSec: 1 }, folders };
+}
+
+describe.skipIf(process.platform === "win32")("the folder of a local capability probe", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([["", "/"], ["off", "the work folder"]])("under PAPERCLIP_LOCKDOWN=%s is %s", async (lockdown, expected) => {
+    vi.stubEnv("PAPERCLIP_LOCKDOWN", lockdown);
+    const { input, folders } = reportingClaude();
+    await readClaudeCommandVersion(input);
+    await claudeCommandSupportsEffortFlag(input);
+    const folder = expected === "/" ? "/" : realpathSync(input.cwd);
+    expect(folders()).toEqual([folder, folder]);
   }, 30_000);
 });

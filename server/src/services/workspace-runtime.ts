@@ -123,6 +123,8 @@ import {
 } from "./runtime-exposure/port-reservation.js";
 import { resolveTailscaleDnsName } from "./runtime-exposure/tailscale-hostname.js";
 import { collectNestedRepositoryWorktrees, releaseNestedRepositoryWorktrees } from "./nested-repository-worktrees.js";
+import { LockdownRefusedError, refuseIsolatedWorkspace, refuseWorkspaceCommand } from "./heartbeat/enforced-lockdown.js";
+import { logger } from "../middleware/logger.js";
 
 export function resolveShell(): string {
   const fallback = process.platform === "win32" ? "sh" : "/bin/sh";
@@ -686,6 +688,7 @@ export async function ensureServerWorkspaceLinksCurrent(
     onLog?: (stream: "stdout" | "stderr", chunk: string) => Promise<void>;
   },
 ) {
+  refuseWorkspaceCommand();
   const workspaceRoot = findWorkspaceRoot(startCwd);
   if (!workspaceRoot) return;
   if (!isLinkedGitWorktreeCheckout(workspaceRoot)) return;
@@ -3298,6 +3301,7 @@ async function recordWorkspaceCommandOperation(
     onLog?: (stream: "stdout" | "stderr", chunk: string) => Promise<void>;
   },
 ) {
+  refuseWorkspaceCommand();
   if (!recorder) {
     await runWorkspaceCommand(input);
     return null;
@@ -3500,6 +3504,7 @@ export async function realizeExecutionWorkspace(input: {
     };
   }
 
+  refuseIsolatedWorkspace();
   const repoRoot = await resolveGitOwnerRepoRoot(input.base.baseCwd);
   let branchName: string;
   if (requestedExistingBranch) {
@@ -3981,6 +3986,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     }
     return realized;
   }
+  refuseIsolatedWorkspace();
   // Validate the base checkout before the git spawn. A missing or empty base
   // path makes the "git" spawn fail with a raw "spawn git ENOENT" error. That
   // error hides the real cause: the base project checkout is not on disk.
@@ -6320,6 +6326,7 @@ function createProvisioningRuntimeServiceRecord(
 }
 
 async function spawnLocalRuntimeService(input: StartLocalRuntimeServiceInput): Promise<LocalRuntimeServiceStart> {
+  refuseWorkspaceCommand();
   const leaseRunId = input.leaseRunId === undefined ? input.runId : input.leaseRunId;
   const startedByRunId = input.startedByRunId === undefined ? input.runId : input.startedByRunId;
   const identity = resolveRuntimeServiceReuseIdentity({
@@ -9136,8 +9143,10 @@ export async function restartDesiredRuntimeServicesOnStartup(db: Db) {
         respectDesiredStates: true,
       });
       if (refs.length > 0) restarted += refs.filter((ref) => !ref.reused).length;
-    } catch {
-      failed += 1;
+    } catch (error) {
+      // A locked server starts no stored service. That is a skip, not a failed restore.
+      if (error instanceof LockdownRefusedError) logger.warn({ workspaceId: row.id }, "stored workspace services were not started");
+      else failed += 1;
     }
   }
 
@@ -9195,8 +9204,10 @@ export async function restartDesiredRuntimeServicesOnStartup(db: Db) {
         respectDesiredStates: true,
       });
       if (refs.length > 0) restarted += refs.filter((ref) => !ref.reused).length;
-    } catch {
-      failed += 1;
+    } catch (error) {
+      // A locked server starts no stored service. That is a skip, not a failed restore.
+      if (error instanceof LockdownRefusedError) logger.warn({ workspaceId: row.id }, "stored workspace services were not started");
+      else failed += 1;
     }
   }
 

@@ -1,5 +1,5 @@
 import type { AdapterExecutionTarget } from "@paperclipai/adapter-utils/execution-target";
-import { runAdapterExecutionTargetProcess } from "@paperclipai/adapter-utils/execution-target";
+import { adapterExecutionTargetIsRemote, runAdapterExecutionTargetProcess } from "@paperclipai/adapter-utils/execution-target";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -103,6 +103,11 @@ export function claudeCliVersionAtLeast(version: string, minimum: string): boole
   return true;
 }
 
+/** Under the lockdown a local CLI is probed from the root folder. */
+function probeFolder(input: { target: AdapterExecutionTarget | null | undefined; cwd: string }): string {
+  return process.env.PAPERCLIP_LOCKDOWN !== "off" && !adapterExecutionTargetIsRemote(input.target) ? "/" : input.cwd;
+}
+
 async function probeClaudeCommandVersion(input: {
   runId: string;
   command: string;
@@ -118,7 +123,7 @@ async function probeClaudeCommandVersion(input: {
     input.command,
     ["--version"],
     {
-      cwd: input.cwd,
+      cwd: probeFolder(input),
       env: input.env,
       timeoutSec: input.timeoutSec > 0 ? Math.max(1, Math.min(input.timeoutSec, 20)) : 20,
       graceSec: Math.max(1, Math.min(input.graceSec, 5)),
@@ -160,7 +165,7 @@ async function probeClaudeCommandSupportsEffortFlag(input: {
     input.command,
     ["--help"],
     {
-      cwd: input.cwd,
+      cwd: probeFolder(input),
       env: input.env,
       timeoutSec: input.timeoutSec > 0 ? Math.max(1, Math.min(input.timeoutSec, 20)) : 20,
       graceSec: Math.max(1, Math.min(input.graceSec, 5)),

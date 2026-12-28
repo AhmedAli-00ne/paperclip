@@ -7,7 +7,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { agents, authUsers, companies, companyMemberships, createDb, executionWorkspaceRepositoryAccess,
-  executionWorkspaces, heartbeatRuns, issues, projects, projectAccessMembers, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS } from "@paperclipai/db";
+  executionWorkspaces, executionWorkspaceRepositories, heartbeatRuns, issues, projects, projectAccessMembers, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS } from "@paperclipai/db";
 import { executionWorkspaceRepositoryService } from "../services/execution-workspace-repositories.js";
 import { runRetainsIssueIdentity } from "../services/task-repository-acquisition.js";
 import { authorizationService, type AuthorizationActor } from "../services/authorization.js";
@@ -184,4 +184,19 @@ it("does not canonicalize filesystem paths or mutate a ledger for empty-reposito
     expect(queries.every(query => !query.includes('"execution_workspace_repository_access"')
       && !query.includes('"execution_workspace_repository_roots"'))).toBe(true);
   } finally { paths.mockRestore(); }
+});
+
+it("refuses a locked run a second repository before anything is prepared", async () => {
+  vi.stubEnv("PAPERCLIP_LOCKDOWN", "");
+  const [row] = await db.insert(executionWorkspaceRepositories).values({ companyId, executionWorkspaceId: workspaceId,
+    requestedByIssueId: issueId, repositoryIdentity: "example.com/two", repoUrl: "https://example.com/two.git",
+    relativePath: ".paperclip-repositories/two", requestKey: "two" }).returning();
+  try {
+    await expect(executionWorkspaceRepositoryService(db).prepareForAdmission({ ...input(), responsibleUserId: userId }))
+      .rejects.toMatchObject({ code: "lockdown_refused", message: "Run refused by the server lockdown: a locked run uses one repository." });
+    expect(await fs.readdir(cwd)).toEqual([]);
+  } finally {
+    vi.stubEnv("PAPERCLIP_LOCKDOWN", "off");
+    await db.delete(executionWorkspaceRepositories).where(eq(executionWorkspaceRepositories.id, row.id));
+  }
 });

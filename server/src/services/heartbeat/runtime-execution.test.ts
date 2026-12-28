@@ -6,7 +6,7 @@ import { createNativeUsageDelivery } from "../native-runtime/native-usage-delive
 import { flushBudgetEvaluationWork } from "../budgets.js";
 import { NativeSessionCloseUnrecoverableError, type PrpEvent } from "../../vendor/paperclip-runner/index.js";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agents, budgetPolicies, companies, completionContracts, nativeRunResults, costEvents, agentWakeupRequests, createDb, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, environmentLeases, environments, heartbeatRuns, issueRecoveryActions, issues, executionWorkspaces, nativeRunFinalizations, plugins, runUsageReceipts, statusDecisions, workspaceOperations, type Db } from "@paperclipai/db";
@@ -1003,6 +1003,37 @@ describe.skipIf(!support.supported)("heartbeat runtime execution boundary", () =
       expect(await finalizations()).toMatchObject([{ status: "failed" }]);
       expectCleanup(input);
     } finally { record.mockRestore(); }
+  });
+
+  async function lockedFixture() {
+    const { input, adapter } = await fixture();
+    for (const [key, value] of Object.entries({ PAPERCLIP_LOCKDOWN: "", PAPERCLIP_DEPLOYMENT_MODE: "authenticated", PAPERCLIP_AUTH_DISABLE_SIGN_UP: "true",
+      PAPERCLIP_LOCKDOWN_WORK_ROOT: join(home, "work"), PAPERCLIP_LOCKDOWN_HOSTS: "api.anthropic.com" })) {
+      const before = process.env[key];
+      vi.stubEnv(key, value);
+      onTestFinished(() => { vi.stubEnv(key, before); });
+    }
+    const cwd = join(home, "work", input.agent.companyId, "shop");
+    await mkdir(cwd, { recursive: true });
+    input.agent = { ...input.agent, adapterType: "claude_local" };
+    input.workspace.executionWorkspace = { ...input.workspace.executionWorkspace, cwd };
+    input.config.runtimeConfig = { engine: "acp", cwd: home, filesystemExtraPaths: ["/"] };
+    return { input, adapter };
+  }
+
+  it("hands the adapter the server's sandbox settings", async () => {
+    const { input, adapter } = await lockedFixture();
+    input.config.managedAiRuntime = { config: {} } as HeartbeatRuntimeExecutionInput["config"]["managedAiRuntime"];
+    await executeHeartbeatRuntime(db, input);
+    const { config } = adapter.execute.mock.calls[0]![0];
+    expect(config).toMatchObject({ engine: "cli", filesystemScope: "workspace", networkScope: "allowlist", filesystemExtraPaths: [] });
+    expect(config).not.toHaveProperty("cwd");
+  });
+
+  it("starts nothing when a run cannot be sandboxed", async () => {
+    const { input, adapter } = await lockedFixture();
+    await expect(executeHeartbeatRuntime(db, input)).rejects.toMatchObject({ code: "lockdown_refused" });
+    expect(adapter.execute).not.toHaveBeenCalled();
   });
 
   it("runs instruction cleanup even when gateway revocation fails", async () => {

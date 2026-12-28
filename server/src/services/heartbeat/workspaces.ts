@@ -17,6 +17,7 @@ import { materializeIsolatedTaskDirectory } from "../isolated-task-directory.js"
 import { readConnectionFailure, type GitConnectionFailure } from "@paperclipai/adapter-utils/connection-failure";
 import { managedAiSessionFingerprintConfig } from "../ai-connection-runtime.js";
 import { paperclipRunnerSessionAdapterConfig, sessionAgentRuntimeConfig, sessionEnvironment } from "./session-fingerprint-inputs.js";
+import { keepToOneRepository, LockdownRefusedError } from "./enforced-lockdown.js";
 import {
   PROJECT_REPOSITORIES_DIR,
   readGitWorkspaceSnapshot,
@@ -522,6 +523,7 @@ export async function prepareProjectRepositoryWorkspaces(input: {
     return true;
   });
   if (input.restoredContents?.checkouts.some(checkout => !selected.some(source => source.id === checkout.source.id))) throw new GitCacheRestorationFailure();
+  if (keepToOneRepository(selected.length)) return [];
   const root = path.join(input.cwd, PROJECT_REPOSITORIES_DIR);
   if (selected.length === 0 && !(await fs.lstat(root).catch(() => null))) return [];
   await fs.mkdir(root, { recursive: true });
@@ -2366,7 +2368,7 @@ export async function provisionExecutionWorkspaceForFreshnessDecision<
   try {
     restored = (await input.restoreExistingWorkspace?.()) ?? null;
   } catch (error) {
-    if (isWorkspaceValidationFailure(error)) {
+    if (isWorkspaceValidationFailure(error) || error instanceof LockdownRefusedError) {
       throw error;
     }
     reuseFailure = formatInheritedExecutionWorkspaceReuseFailure({

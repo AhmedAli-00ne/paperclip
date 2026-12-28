@@ -351,4 +351,18 @@ describeEmbeddedPostgres("execution workspace runtime control lease enforcement"
     expect(res.status).toBe(200);
     expect(await db.select().from(executionWorkspaceRuntimeLeases)).toHaveLength(0);
   });
+
+  it("starts no repair program while the server lockdown is on", async () => {
+    vi.stubEnv("PAPERCLIP_LOCKDOWN", "");
+    try {
+      const response = await request(await createApp())
+        .post(`/api/execution-workspaces/${executionWorkspaceId}/runtime-services/repair`)
+        .send({});
+      expect(response.status).toBe(422);
+      expect(response.body.error).toBe("Run refused by the server lockdown: workspace commands are not available.");
+      expect(mockStopRuntimeServices).not.toHaveBeenCalled();
+    } finally {
+      vi.stubEnv("PAPERCLIP_LOCKDOWN", "off");
+    }
+  });
 });

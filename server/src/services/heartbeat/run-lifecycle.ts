@@ -289,6 +289,7 @@ export const NON_RETRYABLE_PREFLIGHT_FAILURE_CODES = new Set<string>([
   CHAT_CONTROL_RECOVERY_UNRESOLVED_CODE,
   // A requested /swarm that cannot run waits for the user (send /swarm again or Retry).
   ANTIGRAVITY_SWARM_UNAVAILABLE,
+  "lockdown_refused",
 ]);
 
 // Error codes that mark a pre-dispatch setup failure. The adapter process never

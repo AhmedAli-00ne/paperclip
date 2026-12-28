@@ -52,6 +52,7 @@ import {
 } from "../services/workspace-runtime.js";
 import { assertBoard, assertCompanyAccess, getAccessibleResource, getActorInfo } from "./authz.js";
 import { logger } from "../middleware/logger.js";
+import { refuseWorkspaceCommand } from "../services/heartbeat/enforced-lockdown.js";
 import {
   assertNoAgentHostWorkspaceCommandMutation,
   collectExecutionWorkspaceCommandPaths,
@@ -428,6 +429,8 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
     let repairPreviousAttemptId: string | null = null;
     let repairCliArgs: string[] | null = null;
     if (action === "repair") {
+      // Repair is a workspace command too.
+      refuseWorkspaceCommand();
       const manifestPath = path.join(workspaceCwd, ".paperclip", "seed-manifest.json");
       let manifest: {
         attemptId?: unknown;
@@ -1203,6 +1206,9 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
       collectExecutionWorkspaceCommandPaths({
         config: req.body.config,
         metadata: req.body.metadata,
+        cwd: req.body.cwd,
+        providerRef: req.body.providerRef,
+        repoUrl: req.body.repoUrl,
       }),
     );
     const patch: Record<string, unknown> = {

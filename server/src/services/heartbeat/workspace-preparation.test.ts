@@ -137,6 +137,21 @@ describe.skipIf(!support.supported && !externalDatabaseUrl)("heartbeat workspace
     };
     return { input, source, issue, run, envOrchestrator };
   }
+  it("seeds no fresh workspace while the server lockdown is on", async () => {
+    const { input } = await fixture(true);
+    input.task.freshWorkspace = { mode: "fresh_isolated_workspace", retryIntentId: randomUUID(), sourceRunId: randomUUID(), retainedSourceIds: [] };
+    const seed = vi.spyOn(freshWorkspaceSeed, "materializeFreshWorkspaceSeed");
+    const lockdown = process.env.PAPERCLIP_LOCKDOWN;
+    process.env.PAPERCLIP_LOCKDOWN = "";
+    try {
+      await expect(prepareHeartbeatWorkspace(db, input)).rejects.toMatchObject({ code: "lockdown_refused" });
+      expect(seed).not.toHaveBeenCalled();
+    } finally {
+      if (lockdown === undefined) delete process.env.PAPERCLIP_LOCKDOWN; else process.env.PAPERCLIP_LOCKDOWN = lockdown;
+      seed.mockRestore();
+    }
+  }, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS);
+
   it("waits for the actual managed project source fence before admitting a new issue", async () => {
     const f = await fixture();
     const companyId = f.input.agent.companyId, projectId = f.issue.projectId!;

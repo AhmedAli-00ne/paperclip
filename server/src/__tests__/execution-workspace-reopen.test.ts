@@ -500,6 +500,35 @@ describeEmbeddedPostgres("reopen archived isolated execution workspace", () => {
     }
   });
 
+  it("passes the server lockdown's refusal on when reopening would restore a worktree", async () => {
+    const tempHome = await mkdtemp(join(tmpdir(), "paperclip-reopen-home-"));
+    tempDirs.push(tempHome);
+    vi.stubEnv("PAPERCLIP_HOME", tempHome);
+    vi.stubEnv("PAPERCLIP_LOCKDOWN", "");
+    try {
+      const { companyId, projectId, projectWorkspaceId } = await seedManagedCheckoutProject();
+      const branchName = "reopen-feature";
+      initManagedGitRepo(resolveManagedProjectWorkspaceDir({ companyId, projectId, repoName: "widget" }), branchName);
+      const cwd = join(tempHome, "worktrees", "reopen-worktree");
+      const workspaceId = await seedClosedGitWorktreeWorkspace({
+        companyId, projectId, projectWorkspaceId, cwd, repoUrl: "https://example.test/acme/widget.git", branchName,
+      });
+      const issueId = await seedIssue({ companyId, projectId, workspaceId, issueNumber: 4306 });
+
+      await expect(executionWorkspaceService(db).reopenClosedIsolatedExecutionWorkspaceForIssue({
+        workspaceId,
+        issue: { id: issueId, companyId, projectId },
+        actor: { agentId: null, actorType: "user" },
+        authorizationActor: { type: "board", source: "local_implicit", isInstanceAdmin: true },
+      })).rejects.toMatchObject({ code: "lockdown_refused" });
+
+      expect((await readWorkspace(workspaceId))?.status).toBe("archived");
+      expect(await stat(cwd).catch(() => null)).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("reopens from a configured repository subdirectory using its concrete Git root", async () => {
     const { companyId, projectId, projectWorkspaceId } = await seedCompanyProject();
     const directory = await makeExistingDir();

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  collectAgentAdapterWorkspaceCommandPaths,
   collectExecutionWorkspaceCommandPaths,
   collectIssueWorkspaceCommandPaths,
   collectProjectExecutionWorkspaceCommandPaths,
@@ -66,5 +67,43 @@ describe("workspace host-command mutation detection", () => {
         jobs: [null, "build"],
       },
     })).toEqual([]);
+  });
+});
+
+describe("workspace folder and repository address detection", () => {
+  it.each(["cwd", "repoUrl"])("detects %s on a project workspace", (key) => {
+    expect(collectProjectWorkspaceCommandPaths({ [key]: "/home/server" })).toEqual([key]);
+    expect(collectProjectWorkspaceCommandPaths({ [key]: "/home/server" }, "workspace")).toEqual([`workspace.${key}`]);
+  });
+
+  it("ignores a patch that sets neither", () => {
+    expect(collectProjectWorkspaceCommandPaths({ cwd: null, repoUrl: null })).toEqual([]);
+    expect(collectProjectWorkspaceCommandPaths({ name: "shop" })).toEqual([]);
+  });
+});
+
+describe("settings an agent may put on a task", () => {
+  const prefix = "assigneeAdapterOverrides.adapterConfig";
+  const overrides = (adapterConfig: Record<string, unknown>) =>
+    collectIssueWorkspaceCommandPaths({ assigneeAdapterOverrides: { adapterConfig } });
+
+  it("allows the model and effort settings", () => {
+    expect(overrides({ model: "m", effort: "high", modelReasoningEffort: "low", reasoningEffort: "low", variant: "max" })).toEqual([]);
+  });
+
+  it.each(["command", "env", "engine", "cwd", "extraArgs", "instructionsFilePath", "workspaceStrategy"])("reports %s", (key) => {
+    expect(overrides({ [key]: {} })).toEqual([`${prefix}.${key}`]);
+  });
+
+  it.each([
+    ["a task", (strategy: object) => collectIssueWorkspaceCommandPaths({ executionWorkspaceSettings: { workspaceStrategy: strategy } }),
+      "executionWorkspaceSettings.workspaceStrategy"],
+    ["a task override", (strategy: object) => overrides({ workspaceStrategy: strategy }), `${prefix}.workspaceStrategy`],
+    ["a project", (strategy: object) => collectProjectExecutionWorkspaceCommandPaths({ workspaceStrategy: strategy }),
+      "executionWorkspacePolicy.workspaceStrategy"],
+    ["an adapter config", (strategy: object) => collectAgentAdapterWorkspaceCommandPaths({ workspaceStrategy: strategy }),
+      "adapterConfig.workspaceStrategy"],
+  ])("reports a worktree folder set on %s", (_name, collect, path) => {
+    expect(collect({ type: "git_worktree", worktreeParentDir: "/work/c1" })).toEqual([`${path}.worktreeParentDir`]);
   });
 });

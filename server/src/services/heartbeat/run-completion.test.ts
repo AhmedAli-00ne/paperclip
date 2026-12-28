@@ -40,9 +40,11 @@ import { WORKSPACE_RUNTIME_UPDATING_RETRY, workspaceProviderCallFailure } from "
 import { logger } from "../../middleware/logger.js";
 import { forbidden, unprocessable } from "../../errors.js";
 import { continuesAutomatically } from "../continuation-cause.js";
+import { classifyContinuationFailure } from "../recovery/service.js";
+import { LockdownRefusedError } from "./enforced-lockdown.js";
 import { MISSING_LOW_TRUST_BOUNDARY_SCOPE_DETAIL } from "../trust-preset-resolver.js";
 import { ACCOUNTING_CONTENTION_MESSAGE, AccountingContentionError } from "../accounting-transaction.js";
-import { createHeartbeatLifecycle, type HeartbeatLifecycleDependencies } from "./run-lifecycle.js";
+import { createHeartbeatLifecycle, NON_RETRYABLE_PREFLIGHT_FAILURE_CODES, type HeartbeatLifecycleDependencies } from "./run-lifecycle.js";
 import { createHeartbeatRunPreparation, ConfigurationIncompleteFailure, classifyManagedProjectAuthFailure } from "./run-preparation.js";
 import { createHeartbeatRunState, getAdapterSessionCodec } from "./run-state.js";
 import { buildEffectiveRunSessionConfigMetadata } from "./workspaces.js";
@@ -2191,6 +2193,27 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     });
     expect(continuesAutomatically(failed!)).toBe(false);
     expect(f.deps.scheduleBoundedRetryForRun).not.toHaveBeenCalled();
+  });
+
+  // failRun: refused as the run is dispatched. failRunSetup: refused while its folder is prepared.
+  it.each(["failRun", "failRunSetup"] as const)("ends a run refused by the server lockdown once, through %s", async operation => {
+    const f = await fixture();
+    const refusal = new LockdownRefusedError("example reason");
+    if (operation === "failRun") {
+      await f.completion.failRun({ ...f.failure(refusal), requiredWorkspaceRestoreEvidence: null, legacyAdapterEntered: false });
+    } else await f.completion.failRunSetup(f.setup(refusal));
+    const failed = await read(f.run.id);
+    expect(failed).toMatchObject({
+      status: "failed",
+      errorCode: "lockdown_refused",
+      error: "Run refused by the server lockdown: example reason.",
+    });
+    expect(continuesAutomatically(failed!)).toBe(false);
+    expect(classifyContinuationFailure(failed!).kind).toBe("non_retryable");
+    expect(NON_RETRYABLE_PREFLIGHT_FAILURE_CODES.has("lockdown_refused")).toBe(true);
+    expect(await db.select().from(heartbeatRuns)).toHaveLength(1);
+    expect(f.deps.scheduleBoundedRetryForRun).not.toHaveBeenCalled();
+    expect(f.deps.enqueueWakeup).not.toHaveBeenCalled();
   });
 
   it("classifies 403 low-trust boundary scope denials as non-retryable missing_low_trust_boundary_scope", async () => {

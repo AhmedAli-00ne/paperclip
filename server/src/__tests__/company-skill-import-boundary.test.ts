@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { companies, companySkills, createDb, projects, projectWorkspaces } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { companySkillService } from "../services/company-skills.js";
-import { resolveManagedProjectWorkspaceDir } from "../home-paths.js";
+import { resolveManagedProjectWorkspaceDir, resolvePaperclipInstanceRoot } from "../home-paths.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -141,6 +141,48 @@ describeEmbeddedPostgres("company skill local import boundary", () => {
       } else {
         process.env.PAPERCLIP_HOME = previousHome;
       }
+    }
+  });
+
+  it("takes skills from the managed folder only while the server lockdown is on", async () => {
+    const companyId = randomUUID();
+    const projectId = randomUUID();
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-locked-home-"));
+    const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-locked-workspace-"));
+    for (const dir of [home, workspace]) cleanupDirs.add(dir);
+    vi.stubEnv("PAPERCLIP_HOME", home);
+    vi.stubEnv("PAPERCLIP_LOCKDOWN", "");
+    try {
+      await db.insert(companies).values({
+        id: companyId,
+        name: "Locked Co",
+        issuePrefix: `L${companyId.replaceAll("-", "").slice(0, 6).toUpperCase()}`,
+        requireBoardApprovalForNewAgents: false,
+      });
+      await db.insert(projects).values({ id: projectId, companyId, name: "Project" });
+      await db.insert(projectWorkspaces).values({ companyId, projectId, name: "Primary", cwd: workspace, isPrimary: true });
+      const writeSkill = async (dir: string, slug: string) => {
+        await fs.mkdir(dir, { recursive: true });
+        await fs.writeFile(path.join(dir, "SKILL.md"), `---\nname: ${slug}\ndescription: ${slug}\n---\n# ${slug}\n`, "utf8");
+      };
+      const inWorkspace = path.join(workspace, ".agents", "skills", "from-work");
+      const managed = path.join(resolvePaperclipInstanceRoot(), "skills", companyId, "kept");
+      await writeSkill(inWorkspace, "from-work");
+      await writeSkill(managed, "kept");
+      const service = companySkillService(db);
+      const refused = { status: 403, details: { code: "skill_workspace_boundary_denied" } };
+
+      await expect(service.importFromSource(companyId, inWorkspace)).rejects.toMatchObject(refused);
+
+      await expect(service.scanProjectWorkspaces(companyId, {})).rejects.toMatchObject(refused);
+      const link = path.join(workspace, "managed-link");
+      await fs.symlink(managed, link);
+      await expect(service.importFromSource(companyId, link)).rejects.toMatchObject(refused);
+      await expect(service.importFromSource(companyId, managed)).resolves.toMatchObject({
+        imported: [expect.objectContaining({ slug: "kept" })],
+      });
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 });

@@ -693,6 +693,7 @@ const NON_RETRYABLE_CONTINUATION_ERROR_CODES = new Set<string>([
   // A low-trust secret binding denial repeats until a person changes the
   // agent's secrets or its trust preset.
   "binding_not_allowed",
+  "lockdown_refused",
   ...TRUST_PRESET_DENY_REASONS,
 ]);
 

@@ -26,6 +26,7 @@ import { materializeManagedProjectWorkspace, ensureManagedRepositoriesIgnored, R
 import { requiresAnonymousRepositoryAcquisition, taskRepositoryRunColumns } from "./task-repository-acquisition.js";
 
 import { canonicalRepositoryRoot } from "./execution-workspace-source-roots.js";
+import { keepToOneRepository } from "./heartbeat/enforced-lockdown.js";
 export { canonicalRepositoryRoot } from "./execution-workspace-source-roots.js";
 
 const execFile = promisify(execFileCallback);
@@ -405,6 +406,7 @@ export function executionWorkspaceRepositoryService(db: Db) {
     const { acquisitionRestricted, workspace } = await publicationBinding(db, input, false);
     if (input.inheritRepositorySelections) await inheritSelections(input);
     const rows = await list(input.companyId, input.workspaceId);
+    keepToOneRepository(rows.length);
     if (!rows.length) return [];
     await publicationBinding(db, input);
     if (acquisitionRestricted && rows.some(row => row.state !== "ready" || !row.pinnedCommit || !/^[a-f0-9]{40,64}$/.test(row.pinnedCommit))) {
