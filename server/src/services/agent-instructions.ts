@@ -5,8 +5,9 @@ import path from "node:path";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { activityLog, agentFileRoots, agentInstructionHeads, agentInstructionRevisions, agents, fileStorageDb, type Db } from "@paperclipai/db";
 import { instructionPath, assertInstructionPathSafe, instructionBytes, readInstructionBytes } from "./agent-instruction-files.js";
-import { notFound, unprocessable } from "../errors.js";
+import { HttpError, notFound, unprocessable } from "../errors.js";
 import { resolveHomeAwarePath, resolvePaperclipInstanceRoot } from "../home-paths.js";
+import { openRunnerApiWorkspaceFile } from "./native-runtime/runner-api-files.js";
 
 const ENTRY_FILE_DEFAULT = "AGENTS.md";
 const MODE_KEY = "instructionsBundleMode";
@@ -249,8 +250,11 @@ async function readLegacyInstructions(agent: AgentLike, config: Record<string, u
   if (instructionsFilePath) {
     try {
       const resolvedPath = resolveLegacyInstructionsPath(instructionsFilePath, config);
-      return await fs.readFile(resolvedPath, "utf8");
-    } catch {
+      const bytes = await readInstructionBytes(path.dirname(resolvedPath), path.basename(resolvedPath));
+      if (bytes) return bytes.toString("utf8");
+    } catch (error) {
+      // A file that is there but refused is not replaced by the prompt.
+      if (error instanceof HttpError && error.details) throw error;
       // Fall back to promptTemplate below.
     }
   }
@@ -820,9 +824,11 @@ export function agentInstructionsService(db?: Db) {
       if (stat?.isDirectory()) {
         const relativePaths = await listFilesRecursive(state.rootPath, { ...options, legacyExcludes: true });
         const files = Object.fromEntries(await Promise.all(relativePaths.map(async (relativePath) => {
-          const absolutePath = resolvePathWithinRoot(state.rootPath!, relativePath);
-          const content = await fs.readFile(absolutePath, "utf8");
-          return [relativePath, content] as const;
+          const file = await openRunnerApiWorkspaceFile(await assertInstructionPathSafe(state.rootPath!, relativePath));
+          try {
+            if (!(await file.stat()).isFile()) throw unprocessable("Instructions must be regular files", { code: "INSTRUCTION_CONTENT_INVALID" });
+            return [relativePath, await file.readFile("utf8")] as const;
+          } finally { await file.close(); }
         })));
         if (Object.keys(files).length > 0) {
           return { files, entryFile: state.entryFile, warnings: state.warnings };

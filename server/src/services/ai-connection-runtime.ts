@@ -5,7 +5,8 @@ import type { ManagedAiCredentialWritebackBinding } from "./managed-ai-credentia
 import { OPENROUTER_ATTRIBUTION_HEADERS, openRouterClaudeHeaders } from "@paperclipai/shared/openrouter-attribution";
 import { createHash } from "node:crypto";
 import { HttpError, unprocessable } from "../errors.js";
-import { mkdtemp, mkdir, writeFile, readFile, realpath, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdtemp, mkdir, open, writeFile, readFile, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { and, eq } from "drizzle-orm";
@@ -42,9 +43,9 @@ export function isAiConnectionIncompatible(error: unknown): error is HttpError {
     (error.details as { code?: unknown } | undefined)?.code === "ai_connection_incompatible";
 }
 
-/** The remote project authentication check could not finish; no conflict was found or ruled out. */
+/** The project authentication check could not finish; no conflict was found or ruled out. */
 export class ManagedProjectAuthCheckUnavailableError extends Error {
-  constructor(readonly outcome: string) {
+  constructor(readonly outcome: string, readonly code?: string) {
     super(`Paperclip could not check the environment's project authentication settings (${outcome}). The run did not start; it can be retried.`);
     this.name = "ManagedProjectAuthCheckUnavailableError";
   }
@@ -55,6 +56,40 @@ function projectAuthConflict(files: string[]) {
     `This agent's managed AI connection conflicts with project authentication settings in ${files.join(" or ")}. Remove the API key, token or apiKeyHelper settings from that project file, or choose a different AI connection for this agent.`,
     { code: "ai_connection_incompatible" },
   );
+}
+
+const MAX_PROJECT_SETTINGS_BYTES = 1024 * 1024;
+
+/**
+ * Reads one project settings file, which must be a regular file of at most 1 MB and not a link.
+ * One that is there but cannot be read leaves the check unfinished. A missing file, or a folder
+ * on the way that may not be entered, keeps its own error.
+ */
+async function readProjectSettings(directory: string, relative: string): Promise<string> {
+  const file = path.join(directory, relative);
+  const unfinished = (reason: string, cause?: NodeJS.ErrnoException) =>
+    new ManagedProjectAuthCheckUnavailableError(`${relative} ${reason}`, cause?.code);
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    .catch(async (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") throw error;
+      const stat = await lstat(file).catch(() => { throw error; });
+      throw unfinished(stat.isFile() ? "could not be read" : "is not a regular file", error);
+    });
+  try {
+    if (!(await handle.stat()).isFile()) throw unfinished("is not a regular file");
+    const bytes = Buffer.alloc(MAX_PROJECT_SETTINGS_BYTES + 1);
+    let size = 0;
+    while (size < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, size, bytes.length - size, size)
+        .catch((error: NodeJS.ErrnoException) => { throw unfinished("could not be read", error); });
+      if (!bytesRead) break;
+      size += bytesRead;
+    }
+    if (size > MAX_PROJECT_SETTINGS_BYTES) throw unfinished("is larger than 1 MB");
+    return bytes.toString("utf8", 0, size);
+  } finally {
+    await handle.close();
+  }
 }
 
 // Blank values intentionally override inherited credentials in CLI child environments.
@@ -214,7 +249,7 @@ done`,
   for (;;) {
     for (const relative of files) {
       try {
-        const content = await readFile(path.join(directory, relative), "utf8");
+        const content = await readProjectSettings(directory, relative);
         const inspected = relative === ".codex/config.toml"
           ? content.split(/\r?\n/).filter(line => !/^\s*#/.test(line)).join("\n")
           : content;
@@ -649,7 +684,13 @@ export async function withManagedAiProbe<T>(
   input: Parameters<typeof prepareManagedAiRuntime>[1],
   probe: (runtime: Awaited<ReturnType<typeof prepareManagedAiRuntime>>) => Promise<T>,
 ): Promise<T> {
-  const runtime = await prepareManagedAiRuntime(db, input);
+  const runtime = await prepareManagedAiRuntime(db, input).catch((error: unknown) => {
+    // Whoever asked for the test can act on the message; it names the settings file.
+    if (error instanceof ManagedProjectAuthCheckUnavailableError) {
+      throw unprocessable(error.message, { code: "environment_project_auth_check_unavailable" });
+    }
+    throw error;
+  });
   let retained = false;
   try {
     return await probe(runtime);

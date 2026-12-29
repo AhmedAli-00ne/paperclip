@@ -1,7 +1,8 @@
+import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agentInstructionsService } from "../services/agent-instructions.js";
 
 type TestAgent = {
@@ -283,6 +284,62 @@ describe("agent instructions service", () => {
     });
     await expect(svc.exportFiles(agent, { rejectSymlinks: true }))
       .rejects.toThrow("Instructions bundle may not contain symlinks: sibling.md");
+  });
+
+  describe.skipIf(process.platform === "win32")("with a legacy instructions file and no bundle", () => {
+    const legacyAgent = (instructionsFilePath: string) => makeAgent({ instructionsFilePath, promptTemplate: "Saved prompt." });
+
+    it("exports a regular file, and the saved prompt when there is none", async () => {
+      const root = await makeTempDir("legacy-file-"); cleanupDirs.add(root);
+      const file = path.join(root, "AGENTS.md");
+      const svc = agentInstructionsService();
+      await expect(svc.exportFiles(legacyAgent(file))).resolves.toMatchObject({ files: { "AGENTS.md": "Saved prompt." } });
+      await fs.writeFile(file, "Legacy instructions.", "utf8");
+      await expect(svc.exportFiles(legacyAgent(file))).resolves.toMatchObject({ files: { "AGENTS.md": "Legacy instructions." } });
+    });
+
+    it("exports the file when the bundle folder is empty", async () => {
+      const root = await makeTempDir("legacy-empty-bundle-"); cleanupDirs.add(root);
+      const bundle = await makeTempDir("empty-bundle-"); cleanupDirs.add(bundle);
+      const file = path.join(root, "AGENTS.md");
+      await fs.writeFile(file, "Legacy instructions.", "utf8");
+      const agent = makeAgent({ instructionsBundleMode: "external", instructionsRootPath: bundle, instructionsFilePath: file, promptTemplate: "Saved prompt." });
+      const open = vi.spyOn(fs, "open");
+      try {
+        await expect(agentInstructionsService().exportFiles(agent)).resolves.toMatchObject({ files: { "AGENTS.md": "Legacy instructions." } });
+        expect(open.mock.calls).toEqual([[file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK]]);
+      } finally { open.mockRestore(); }
+    });
+
+    it.each([
+      ["file", "AGENTS.md", "AGENTS.md"],
+      ["folder", "", "AGENTS.md"],
+      ["parent folder", "", "notes/AGENTS.md"],
+    ])("refuses a linked %s", async (_linked, link, entry) => {
+      const root = await makeTempDir("legacy-link-"); cleanupDirs.add(root);
+      const shared = path.join(root, "shared"), own = path.join(root, "own");
+      await fs.mkdir(path.dirname(path.join(shared, entry)), { recursive: true });
+      await fs.writeFile(path.join(shared, entry), "Shared text.", "utf8");
+      await fs.mkdir(path.dirname(path.join(own, link)), { recursive: true });
+      await fs.symlink(path.join(shared, link), path.join(own, link));
+      await expect(agentInstructionsService().exportFiles(legacyAgent(path.join(own, entry))))
+        .rejects.toMatchObject({ status: 422, details: { code: "INSTRUCTION_PATH_INVALID" } });
+    });
+
+    it("exports only what it opened as a regular file, and closes it", async () => {
+      const root = await makeTempDir("legacy-opened-"); cleanupDirs.add(root);
+      const file = path.join(root, "AGENTS.md");
+      await fs.writeFile(file, "Legacy instructions.", "utf8");
+      const handle = await fs.open(file);
+      const prototype = Object.getPrototypeOf(handle);
+      await handle.close();
+      const stat = vi.spyOn(prototype, "stat").mockResolvedValueOnce({ isFile: () => false });
+      try {
+        await expect(agentInstructionsService().exportFiles(legacyAgent(file)))
+          .rejects.toMatchObject({ status: 422, details: { code: "INSTRUCTION_CONTENT_INVALID" } });
+        expect(stat.mock.contexts).toEqual([expect.objectContaining({ fd: -1 })]);
+      } finally { stat.mockRestore(); }
+    });
   });
 
   it("recovers a managed bundle from disk when bundle config metadata is missing", async () => {

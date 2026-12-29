@@ -102,7 +102,7 @@ export async function readInstructionBytes(
 ): Promise<Buffer | null> {
   const absolute = await assertInstructionPathSafe(root, entryFile);
   const file = await fs
-    .open(absolute, constants.O_RDONLY | constants.O_NOFOLLOW)
+    .open(absolute, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     .catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return null;
       throw error;

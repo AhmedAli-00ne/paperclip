@@ -2,7 +2,7 @@ import { enableRunFailureReporting } from "./helpers/run-failure-reporting.js";
 import * as codexAdapter from "@paperclipai/adapter-codex-local/server";
 import { WORKSPACE_RESTORE_LOCK_TIMEOUT_CODE } from "@paperclipai/adapter-utils/workspace-restore-merge";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import express from "express";
@@ -345,6 +345,23 @@ describe("agent-created hires use managed AI connections", () => {
       } finally { network.mockRestore(); unregisterServerAdapter(f.adapterType); }
     });
   }
+
+  it.each(["test", "save"] as const)("%s names a project settings file that could not be checked", async (operation) => {
+    const f = await fixture("anthropic", "api_key");
+    if (operation === "save") await markLegacyAdoption(f.account.connectionId);
+    await db.insert(principalPermissionGrants).values({ companyId: f.companyId, principalType: "user", principalId: f.userId, permissionKey: "agents:configure" });
+    const cwd = await mkdtemp(path.join(home, "project-"));
+    await mkdir(path.join(cwd, ".claude", "settings.json"), { recursive: true });
+    await db.update(agents).set({ adapterConfig: { cwd } }).where(eq(agents.id, f.agentId));
+    const response = operation === "test"
+      ? await request(f.app).post(`/api/companies/${f.companyId}/adapters/${f.adapterType}/test-environment`).send({ agentId: f.agentId, aiConnection: f.binding, adapterConfig: { cwd } })
+      : await request(f.app).patch(`/api/agents/${f.agentId}`).send({ adapterConfig: { model: "changed-model" } });
+    expect(response.status, JSON.stringify(response.body)).toBe(422);
+    expect(response.body).toMatchObject({
+      error: expect.stringContaining(".claude/settings.json is not a regular file"),
+      details: { code: "environment_project_auth_check_unavailable" },
+    });
+  });
 
   it.each(["test", "save"] as const)("%s marks a hello-test authentication rejection as needing attention and reconnect repairs the same default (legacy save)", async (operation) => {
     const f = await fixture("anthropic", "subscription");

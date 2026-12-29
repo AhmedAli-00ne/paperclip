@@ -1,4 +1,4 @@
-import { createReadStream } from "node:fs";
+import type { FileHandle } from "node:fs/promises";
 import { Router, type Request, type Response } from "express";
 import { ZodError } from "zod";
 import type { Db } from "@paperclipai/db";
@@ -14,6 +14,7 @@ import {
 } from "@paperclipai/shared";
 import { badRequest, HttpError, notFound, unprocessable } from "../errors.js";
 import { pipelineToResponse } from "../http/response-pipeline.js";
+import { openRunnerApiWorkspaceFile } from "../services/native-runtime/runner-api-files.js";
 import { workspaceFileResourceService } from "../services/workspace-file-resources.js";
 import type { PreparedWorkspaceFileDownload } from "../services/workspace-file-resources.js";
 import type { RemoteWorkspaceFiles } from "../services/remote-workspace-files.js";
@@ -861,9 +862,15 @@ export function fileResourceRoutes(db: Db, opts: {
     try {
       if (parseBooleanQuery(req.query.download)) {
         let result: Awaited<ReturnType<WorkspaceFileResourceService["prepareDownload"]>> | null = null;
+        let file: FileHandle | null = null;
         try {
           result = await serviceFor(req).prepareDownload(req.params.issueId, query, { issue });
+          if (!("stream" in result)) {
+            file = await openRunnerApiWorkspaceFile(result.realPath);
+            if (!(await file.stat()).isFile()) throw unprocessable("Workspace file is not a regular file", { code: "not_regular_file" });
+          }
         } catch (error) {
+          await file?.close();
           await logDeniedAttempt({
             companyId: issue.companyId,
             actor,
@@ -907,9 +914,15 @@ export function fileResourceRoutes(db: Db, opts: {
           }
           res.setHeader("Cache-Control", "private, max-age=60");
           res.setHeader("X-Content-Type-Options", "nosniff");
+          const { byteSize } = result.resource;
           if ("stream" in result) await pipelineToResponse(result.stream, res);
-          else await pipelineToResponse(createReadStream(result.realPath), res);
-        } finally { if ("stream" in result) await result.cleanup(); }
+          // The body is never longer than the size announced above.
+          else if (file && byteSize !== 0) await pipelineToResponse(file.createReadStream(byteSize == null ? {} : { end: byteSize - 1 }), res);
+          else res.end();
+        } finally {
+          await file?.close();
+          if ("stream" in result) await result.cleanup();
+        }
         return;
       }
 

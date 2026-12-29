@@ -2,6 +2,7 @@ import express from "express";
 import { createHash } from "node:crypto";
 import type { Request } from "express";
 import { execFile } from "node:child_process";
+import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -1736,7 +1737,8 @@ describeEmbeddedPostgres("workspace file resources", () => {
             byteSize: null,
             capabilities: { preview: false, download: true, listChildren: false },
           },
-          realPath: fifoPath,
+          stream: createReadStream(fifoPath),
+          cleanup: async () => undefined,
         };
       }),
     };
@@ -1782,6 +1784,91 @@ describeEmbeddedPostgres("workspace file resources", () => {
     expect(first.headers["content-length"]).toBeUndefined();
     expect(first.headers["content-disposition"]).toBe('attachment; filename="slow-download.bin"');
     expect(Buffer.compare(first.body as Buffer, Buffer.from("slow"))).toBe(0);
+  });
+
+  describe.skipIf(process.platform === "win32")("downloads of a prepared file", () => {
+    async function download(name: string, byteSize: number | null, place: (file: string) => Promise<unknown>) {
+      const { projectRoot, executionRoot } = await makeWorkspace();
+      const graph = await seedGraph(db, { projectRoot, executionRoot });
+      const realPath = path.join(await fs.realpath(projectRoot), name);
+      await place(realPath);
+      const unused = async () => { throw new Error("not used"); };
+      const service: WorkspaceFileResourceService = {
+        resolveIssueId: async (issueId) => issueId,
+        getIssue: async () => ({ companyId: graph.companyId }),
+        availability: unused,
+        list: unused,
+        resolve: unused,
+        readContent: unused,
+        prepareDownload: async (): Promise<PreparedWorkspaceFileDownload> => ({
+          resource: {
+            kind: "file",
+            provider: "local_fs",
+            title: name,
+            displayPath: name,
+            workspaceLabel: "Workspace",
+            workspaceKind: "project_workspace",
+            workspaceId: "11111111-1111-4111-8111-111111111111",
+            previewKind: "unsupported",
+            contentType: "application/octet-stream",
+            byteSize,
+            capabilities: { preview: false, download: true, listChildren: false },
+          },
+          realPath,
+        }),
+      };
+      const app = createApp(db, {
+        type: "board",
+        userId: "board-user",
+        companyIds: [graph.companyId],
+        source: "session",
+        isInstanceAdmin: false,
+      }, { service });
+      const response = await request(app)
+        .get(`/api/issues/${graph.issueId}/file-resources/content`)
+        .query({ path: name, download: "1" })
+        .buffer(true)
+        .parse((res, callback) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+          res.on("end", () => callback(null, Buffer.concat(chunks).toString("utf8")));
+        });
+      const actions = (await db.select().from(activityLog).where(eq(activityLog.companyId, graph.companyId))).map((row) => row.action);
+      return { response, actions, realPath };
+    }
+
+    it.each([
+      { byteSize: 4, sent: "text" },
+      { byteSize: 0, sent: "" },
+      { byteSize: null, sent: "text and more" },
+    ])("announces $byteSize bytes and sends '$sent'", async ({ byteSize, sent }) => {
+      const { response, actions } = await download("note.bin", byteSize, (file) => fs.writeFile(file, "text and more"));
+      expect(response.status).toBe(200);
+      expect(response.headers["content-length"]).toBe(byteSize === null ? undefined : String(byteSize));
+      expect(response.body).toBe(sent);
+      expect(actions).toEqual(["issue.file_resource_download"]);
+    });
+
+    it("refuses a folder", async () => {
+      const { response, actions, realPath } = await download("note.bin", 4, (file) => fs.mkdir(file));
+      expect(response.status).toBe(422);
+      expect(JSON.parse(response.body)).toMatchObject({ details: { code: "not_regular_file" } });
+      expect(response.headers["content-disposition"]).toBeUndefined();
+      expect(actions).toEqual(["issue.file_resource_download_denied"]);
+      const descriptors = process.platform === "linux" ? await fs.readdir("/proc/self/fd") : [];
+      const openFiles = await Promise.all(descriptors.map((fd) => fs.readlink(`/proc/self/fd/${fd}`).catch(() => "")));
+      expect(openFiles).not.toContain(realPath);
+    });
+
+    it("refuses a link", async () => {
+      const { response, actions } = await download("note.bin", 4, async (file) => {
+        await fs.writeFile(`${file}.target`, "text");
+        await fs.symlink(`${file}.target`, file);
+      });
+      expect(response.ok).toBe(false);
+      expect(response.body).not.toContain("text");
+      expect(actions).toEqual(["issue.file_resource_download_denied"]);
+    });
   });
 
   it("uses tighter list-specific rate and concurrency limits", async () => {

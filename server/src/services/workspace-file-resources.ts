@@ -23,6 +23,7 @@ import type {
 } from "@paperclipai/shared";
 import type { RemoteWorkspaceFiles, RemoteWorkspaceFileAccess, RemoteWorkspaceFileEntry } from "./remote-workspace-files.js";
 import { HttpError, notFound, unprocessable } from "../errors.js";
+import { openRunnerApiWorkspaceFile } from "./native-runtime/runner-api-files.js";
 import {
   isWorkspaceGitScanError,
   WORKSPACE_GIT_SCAN_ERROR_CODES,
@@ -458,7 +459,7 @@ function looksLikeText(buffer: Buffer) {
 }
 
 async function sniffUnknownPreviewKind(realPath: string): Promise<WorkspaceFilePreviewKind> {
-  const handle = await fs.open(realPath, "r");
+  const handle = await openRunnerApiWorkspaceFile(realPath);
   try {
     const buffer = Buffer.alloc(TEXT_SNIFF_BYTES);
     const { bytesRead } = await handle.read(buffer, 0, TEXT_SNIFF_BYTES, 0);
@@ -670,7 +671,7 @@ async function statLocalDirectory(candidate: WorkspaceCandidate, normalized: Nor
 }
 
 async function readStableFile(realPath: string, maxBytes: number) {
-  const handle = await fs.open(realPath, "r");
+  const handle = await openRunnerApiWorkspaceFile(realPath);
   try {
     const before = await handle.stat();
     if (!before.isFile()) throw unprocessable("Workspace file is not a regular file", { code: "not_regular_file" });
